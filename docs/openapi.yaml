@@ -1,0 +1,2593 @@
+openapi: 3.0.3
+info:
+  title: KDIXync API
+  description: |
+    KDIXync - イベント管理システムのAPI仕様書
+    
+    KDIXyncは、イベント会場での来場者グループ管理、ゲームスコア記録、
+    待ち行列管理、会場入退場管理、リアルタイム分析機能を提供します。
+    
+    ## 認証
+    
+    すべての保護されたエンドポイントは、APIキーによる認証が必要です。
+    リクエストヘッダーに `X-API-Key` を含めてください。
+    
+    ## エラーハンドリング
+    
+    APIは統一されたエラーレスポンス形式を使用します：
+    
+    ```json
+    {
+      "success": false,
+      "error": {
+        "code": "ERROR_CODE",
+        "message": "エラーメッセージ",
+        "timestamp": "2024-01-01T00:00:00.000Z",
+        "requestId": "unique-request-id"
+      }
+    }
+    ```
+    
+    ## レスポンス形式
+    
+    成功時のレスポンスは以下の形式です：
+    
+    ```json
+    {
+      "success": true,
+      "data": { ... }
+    }
+    ```
+    
+  version: 1.1.0
+
+servers:
+  - url: https://kdixync-prod.workers.dev/api/v1
+    description: Production server
+  - url: https://kdixync-dev.workers.dev/api/v1
+    description: Development server
+
+security:
+  - ApiKeyAuth: []
+
+paths:
+  # API情報エンドポイント
+  /:
+    get:
+      summary: API情報取得
+      description: APIの基本情報とエンドポイント一覧を取得
+      tags:
+        - API Info
+      security: []
+      responses:
+        '200':
+          description: API情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          name:
+                            type: string
+                            example: "KDIXync"
+                          version:
+                            type: string
+                            example: "1.0.0"
+                          description:
+                            type: string
+                          endpoints:
+                            type: object
+                          documentation:
+                            type: string
+
+  # ヘルスチェックエンドポイント
+  /health:
+    get:
+      summary: システムヘルスチェック
+      description: システム全体の健康状態を確認
+      tags:
+        - Health
+      security: []
+      responses:
+        '200':
+          description: システム正常
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/HealthStatus'
+        '503':
+          description: システム異常
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+
+  /health/games:
+    get:
+      summary: ゲームシステム死活確認
+      description: 各ゲームシステムの健康状態を確認
+      tags:
+        - Health
+      security: []
+      responses:
+        '200':
+          description: ゲームシステム状態
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GameSystemsHealth'
+
+  /health/metrics:
+    get:
+      summary: Prometheusメトリクス出力
+      description: Prometheus形式でシステムメトリクスを出力
+      tags:
+        - Health
+      security: []
+      responses:
+        '200':
+          description: Prometheusメトリクス
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: |
+                  # HELP kdixync_api_info Information about the KDIXync API
+                  # TYPE kdixync_api_info gauge
+                  kdixync_api_info{version="1.0.0",environment="production"} 1
+
+  # グループ管理エンドポイント
+  /groups:
+    post:
+      summary: グループ登録
+      description: 新しい来場者グループを登録
+      tags:
+        - Groups
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateGroupRequest'
+      responses:
+        '201':
+          description: グループ登録成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VisitorGroup'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+    get:
+      summary: グループ一覧取得
+      description: 登録されたグループの一覧を取得（ページネーション対応）
+      tags:
+        - Groups
+      parameters:
+        - name: page
+          in: query
+          description: ページ番号
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          description: 1ページあたりの件数
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: status
+          in: query
+          description: グループステータスでフィルタ
+          schema:
+            $ref: '#/components/schemas/GroupStatus'
+        - name: search
+          in: query
+          description: グループ名での検索
+          schema:
+            type: string
+      responses:
+        '200':
+          description: グループ一覧
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/VisitorGroup'
+                      pagination:
+                        $ref: '#/components/schemas/Pagination'
+
+  /groups/{id}:
+    get:
+      summary: グループ情報取得
+      description: 指定されたIDのグループ情報を取得
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: グループ情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VisitorGroup'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      summary: グループ情報更新
+      description: グループ情報を更新
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateGroupRequest'
+      responses:
+        '200':
+          description: 更新成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VisitorGroup'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    delete:
+      summary: グループ削除
+      description: グループを削除（管理者のみ）
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 削除成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          group_id:
+                            type: string
+
+  /groups/{id}/assign-card:
+    post:
+      summary: NFCカード紐付け
+      description: グループにNFCカードを紐付け
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignCardRequest'
+      responses:
+        '200':
+          description: 紐付け成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VisitorGroup'
+
+  /groups/nfc/{nfc_card_idm}:
+    get:
+      summary: NFCカードからグループ取得
+      description: NFCカードIDからグループ情報を取得
+      tags:
+        - Groups
+      parameters:
+        - name: nfc_card_idm
+          in: path
+          required: true
+          description: NFCカードIDm
+          schema:
+            type: string
+      responses:
+        '200':
+          description: グループ情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VisitorGroup'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /groups/{id}/wait-info:
+    get:
+      summary: 待ち情報取得
+      description: グループの待ち状況を取得
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 待ち情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/WaitInfo'
+
+  /groups/{id}/actions:
+    post:
+      summary: 行動記録
+      description: グループの行動を記録
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateActionRequest'
+      responses:
+        '201':
+          description: 記録成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GroupAction'
+
+  /groups/{id}/progress:
+    get:
+      summary: 進捗取得
+      description: グループの進捗状況を取得
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 進捗情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GroupProgress'
+
+  /groups/{id}/scores:
+    get:
+      summary: グループ別スコア取得
+      description: 指定グループのゲームスコア一覧を取得
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: スコア一覧
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GroupScoreSummary'
+
+  /groups/{id}/checkout:
+    post:
+      summary: 退場処理実行
+      description: グループの退場処理を実行
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 退場処理成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          group:
+                            $ref: '#/components/schemas/VisitorGroup'
+
+  /groups/{id}/summary:
+    get:
+      summary: グループ成績サマリー取得
+      description: グループの総合成績サマリーを取得
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 成績サマリー
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GroupSummary'
+
+  /groups/nfc/{nfc_card_idm}/summary:
+    get:
+      summary: NFCカードから成績取得
+      description: NFCカードIDから成績サマリーを取得
+      tags:
+        - Groups
+      parameters:
+        - name: nfc_card_idm
+          in: path
+          required: true
+          description: NFCカードIDm
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 成績サマリー
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GroupSummary'
+
+  /groups/nfc/{nfc_card_idm}/game-status:
+    get:
+      summary: ゲームプレイ状況確認
+      description: NFCカードIDからゲームプレイ状況のみを高速取得
+      tags:
+        - Groups
+      parameters:
+        - name: nfc_card_idm
+          in: path
+          required: true
+          description: NFCカードIDm
+          schema:
+            type: string
+            example: "0123456789ABCDEF"
+      responses:
+        '200':
+          description: ゲームプレイ状況
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GroupGameStatusResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  /groups/{id}/skip:
+    post:
+      summary: グループをスキップ
+      description: 呼び出し済み（called）のグループが来場しない場合にスキップ
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: スキップ成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                            example: "Group skipped successfully"
+                          group:
+                            $ref: '#/components/schemas/VisitorGroup'
+        '400':
+          description: スキップ失敗（calledステータスではない等）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                success: false
+                error:
+                  code: "SKIP_FAILED"
+                  message: "Only called groups can be skipped"
+                  timestamp: "2024-01-01T00:00:00.000Z"
+                  requestId: "req_123456789"
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /groups/{id}/cancel:
+    post:
+      summary: グループをキャンセル
+      description: 待機中（waiting）または呼び出し済み（called）のグループをキャンセル
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: キャンセル成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                            example: "Group canceled successfully"
+                          group:
+                            $ref: '#/components/schemas/VisitorGroup'
+        '400':
+          description: キャンセル失敗（waiting/calledステータスではない等）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                success: false
+                error:
+                  code: "CANCEL_FAILED"
+                  message: "Only waiting or called groups can be canceled"
+                  timestamp: "2024-01-01T00:00:00.000Z"
+                  requestId: "req_123456789"
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /groups/{id}/restore:
+    post:
+      summary: スキップグループを復活
+      description: スキップ済み（skipped）のグループを呼び出し済み（called）状態に復活
+      tags:
+        - Groups
+      parameters:
+        - $ref: '#/components/parameters/GroupId'
+      responses:
+        '200':
+          description: 復活成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                            example: "Group restored successfully"
+                          group:
+                            $ref: '#/components/schemas/VisitorGroup'
+        '400':
+          description: 復活失敗（skippedステータスではない等）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                success: false
+                error:
+                  code: "RESTORE_FAILED"
+                  message: "Only skipped groups can be restored"
+                  timestamp: "2024-01-01T00:00:00.000Z"
+                  requestId: "req_123456789"
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ゲーム管理エンドポイント
+  /games/{gameType}/scores:
+    post:
+      summary: スコア記録
+      description: ゲームスコアを記録
+      tags:
+        - Games
+      parameters:
+        - $ref: '#/components/parameters/GameType'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScoreRequest'
+      responses:
+        '201':
+          description: スコア記録成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GameScore'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    get:
+      summary: スコア一覧取得
+      description: 指定ゲームのスコア一覧を取得
+      tags:
+        - Games
+      parameters:
+        - $ref: '#/components/parameters/GameType'
+      responses:
+        '200':
+          description: スコア一覧
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/GameScore'
+
+  /games/{gameType}/scores/{id}:
+    put:
+      summary: スコア修正
+      description: 記録済みスコアを修正
+      tags:
+        - Games
+      parameters:
+        - $ref: '#/components/parameters/GameType'
+        - name: id
+          in: path
+          required: true
+          description: スコアID
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateScoreRequest'
+      responses:
+        '200':
+          description: 修正成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/GameScore'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /games/{gameType}/ranking:
+    get:
+      summary: ランキング取得
+      description: 指定ゲームのランキングを取得
+      tags:
+        - Games
+      parameters:
+        - $ref: '#/components/parameters/GameType'
+      responses:
+        '200':
+          description: ランキング
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/GameRanking'
+
+  /games/overall/ranking:
+    get:
+      summary: 総合ランキング取得
+      description: 全ゲームの総合ランキングを取得
+      tags:
+        - Games
+      responses:
+        '200':
+          description: 総合ランキング
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/GameRanking'
+
+  # 待ち行列管理エンドポイント
+  /queue/prefix:
+    post:
+      summary: 日程prefix設定
+      description: 日次の待ち番号prefixを設定
+      tags:
+        - Queue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetPrefixRequest'
+      responses:
+        '200':
+          description: 設定成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/QueueStatus'
+
+  /queue/status:
+    get:
+      summary: 現在の呼び出し状況取得
+      description: 現在の待ち行列状況を取得
+      tags:
+        - Queue
+      responses:
+        '200':
+          description: 呼び出し状況
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/QueueStatus'
+
+  /queue/call-next:
+    put:
+      summary: 次の番号呼び出し
+      description: 次の待ち番号を呼び出し
+      tags:
+        - Queue
+      responses:
+        '200':
+          description: 呼び出し成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          current_calling_number:
+                            type: integer
+                          message:
+                            type: string
+
+  /queue/manual-call:
+    post:
+      summary: 手動呼び出し
+      description: 指定した番号を手動で呼び出し
+      tags:
+        - Queue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ManualCallRequest'
+      responses:
+        '200':
+          description: 呼び出し成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          current_calling_number:
+                            type: integer
+                          message:
+                            type: string
+
+  /queue/calling:
+    get:
+      summary: 現在呼び出し中のグループ取得
+      description: 現在呼び出し中のメイングループと、復活した優先グループを取得
+      tags:
+        - Queue
+      responses:
+        '200':
+          description: 呼び出し中のグループ情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CallingGroupsResponse'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
+  # 会場管理エンドポイント
+  /venue/capacity:
+    put:
+      summary: MAX人数設定
+      description: 会場の最大収容人数を設定
+      tags:
+        - Venue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetCapacityRequest'
+      responses:
+        '200':
+          description: 設定成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VenueCapacity'
+
+  /venue/occupancy:
+    get:
+      summary: 現在の人数状況取得
+      description: 会場の現在の人数状況を取得
+      tags:
+        - Venue
+      responses:
+        '200':
+          description: 人数状況
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/OccupancyStatus'
+
+  /venue/enter:
+    post:
+      summary: 入場処理
+      description: グループの入場処理を実行
+      tags:
+        - Venue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnterVenueRequest'
+      responses:
+        '200':
+          description: 入場成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          group_id:
+                            type: string
+                          occupancy:
+                            $ref: '#/components/schemas/OccupancyStatus'
+
+  /venue/exit:
+    post:
+      summary: 退場処理
+      description: グループの退場処理を実行
+      tags:
+        - Venue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExitVenueRequest'
+      responses:
+        '200':
+          description: 退場成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          group_id:
+                            type: string
+                          occupancy:
+                            $ref: '#/components/schemas/OccupancyStatus'
+
+  /venue/auto-call:
+    put:
+      summary: 自動呼び出しON/OFF
+      description: 自動呼び出し機能の有効/無効を切り替え
+      tags:
+        - Venue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AutoCallRequest'
+      responses:
+        '200':
+          description: 設定成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VenueCapacity'
+
+  /venue/emergency-stop:
+    put:
+      summary: 緊急停止/解除
+      description: 緊急停止を実行
+      tags:
+        - Venue
+      responses:
+        '200':
+          description: 緊急停止成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/VenueCapacity'
+
+  /venue/control-status:
+    get:
+      summary: 制御状態取得
+      description: 会場制御の現在状態を取得
+      tags:
+        - Venue
+      responses:
+        '200':
+          description: 制御状態
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ControlStatus'
+
+  # 分析エンドポイント
+  /analytics/realtime:
+    get:
+      summary: リアルタイム統計
+      description: リアルタイムの統計情報を取得
+      tags:
+        - Analytics
+      responses:
+        '200':
+          description: リアルタイム統計
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/RealtimeAnalytics'
+
+  /analytics/metrics:
+    get:
+      summary: Prometheusメトリクス出力
+      description: Grafana連携用のPrometheusメトリクスを出力
+      tags:
+        - Analytics
+      responses:
+        '200':
+          description: Prometheusメトリクス
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  # 管理者エンドポイント
+  /admin/api-keys:
+    post:
+      summary: APIキー生成
+      description: 新しいAPIキーを生成
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - name
+                - clientType
+              properties:
+                name:
+                  type: string
+                  description: APIキー名
+                  example: "Game Client 01"
+                clientType:
+                  type: string
+                  enum:
+                    - GAME_CLIENT
+                    - STAFF_RECORD
+                    - MOBILE_APP
+                    - ENTRANCE_RECEPTION
+                    - VENUE_RECEPTION
+                    - CHECKOUT
+                    - WAITING_DISPLAY
+                    - DASHBOARD_ADMIN
+                  description: クライアントタイプ
+                description:
+                  type: string
+                  description: APIキーの説明
+                expiresAt:
+                  type: string
+                  format: date-time
+                  description: 有効期限（ISO 8601形式）
+      responses:
+        '201':
+          description: APIキー生成成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          id:
+                            type: string
+                          name:
+                            type: string
+                          clientType:
+                            type: string
+                          apiKey:
+                            type: string
+                            description: フルAPIキー（一度だけ表示）
+                          keyPrefix:
+                            type: string
+                          expiresAt:
+                            type: string
+                            format: date-time
+                          warning:
+                            type: string
+
+    get:
+      summary: APIキー一覧取得
+      description: APIキーの一覧を取得
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: active
+          in: query
+          description: アクティブなキーのみ取得
+          schema:
+            type: boolean
+        - name: clientType
+          in: query
+          description: クライアントタイプでフィルタ
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: 取得件数
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+        - name: offset
+          in: query
+          description: オフセット
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: APIキー一覧
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            clientType:
+                              type: string
+                            clientTypeDescription:
+                              type: string
+                            keyPrefix:
+                              type: string
+                            isActive:
+                              type: boolean
+                            expiresAt:
+                              type: string
+                              format: date-time
+                            createdAt:
+                              type: string
+                              format: date-time
+                      pagination:
+                        $ref: '#/components/schemas/Pagination'
+
+  /admin/api-keys/{keyId}/deactivate:
+    put:
+      summary: APIキー無効化
+      description: APIキーを無効化
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          description: APIキーID
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 無効化成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          keyId:
+                            type: string
+
+  /admin/api-keys/{keyId}/activate:
+    put:
+      summary: APIキー有効化
+      description: APIキーを有効化
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          description: APIキーID
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 有効化成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          keyId:
+                            type: string
+
+  /admin/api-keys/{keyId}:
+    delete:
+      summary: APIキー削除
+      description: APIキーを削除
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      parameters:
+        - name: keyId
+          in: path
+          required: true
+          description: APIキーID
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 削除成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          message:
+                            type: string
+                          keyId:
+                            type: string
+
+  /admin/api-keys/stats:
+    get:
+      summary: APIキー統計情報
+      description: APIキーの統計情報を取得
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: 統計情報
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          total:
+                            type: integer
+                          active:
+                            type: integer
+                          expired:
+                            type: integer
+                          byClientType:
+                            type: object
+                            additionalProperties:
+                              type: integer
+                          byClientTypeWithDescription:
+                            type: array
+                            items:
+                              type: object
+                              properties:
+                                clientType:
+                                  type: string
+                                description:
+                                  type: string
+                                count:
+                                  type: integer
+
+  /admin/api-keys/expired:
+    get:
+      summary: 期限切れAPIキー一覧
+      description: 期限切れのAPIキー一覧を取得
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: 期限切れAPIキー一覧
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            id:
+                              type: string
+                            name:
+                              type: string
+                            clientType:
+                              type: string
+                            clientTypeDescription:
+                              type: string
+                            keyPrefix:
+                              type: string
+                            expiresAt:
+                              type: string
+                              format: date-time
+
+  /admin/client-types:
+    get:
+      summary: クライアントタイプ一覧
+      description: 利用可能なクライアントタイプ一覧を取得
+      tags:
+        - Admin
+      security:
+        - ApiKeyAuth: []
+      responses:
+        '200':
+          description: クライアントタイプ一覧
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          properties:
+                            value:
+                              type: string
+                            label:
+                              type: string
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        APIキー認証。リクエストヘッダーに `X-API-Key` を含めてください。
+        
+        例: `X-API-Key: egm_live_1234567890abcdef`
+
+  parameters:
+    GroupId:
+      name: id
+      in: path
+      required: true
+      description: グループID
+      schema:
+        type: string
+        example: "01234567-89ab-cdef-0123-456789abcdef"
+
+    GameType:
+      name: gameType
+      in: path
+      required: true
+      description: ゲームタイプ
+      schema:
+        type: string
+        enum:
+          - CodeHunter
+          - BugSweeper
+          - ClassroomFinder
+          - DataHunting
+          - NazotokiRush
+        example: "CodeHunter"
+
+  responses:
+    BadRequest:
+      description: リクエストが不正
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            success: false
+            error:
+              code: "VALIDATION_ERROR"
+              message: "group_name is required and must be a non-empty string"
+              timestamp: "2024-01-01T00:00:00.000Z"
+              requestId: "req_123456789"
+
+    NotFound:
+      description: リソースが見つからない
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            success: false
+            error:
+              code: "GROUP_NOT_FOUND"
+              message: "Group not found"
+              timestamp: "2024-01-01T00:00:00.000Z"
+              requestId: "req_123456789"
+
+    Unauthorized:
+      description: 認証が必要
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            success: false
+            error:
+              code: "UNAUTHORIZED"
+              message: "API key is required"
+              timestamp: "2024-01-01T00:00:00.000Z"
+              requestId: "req_123456789"
+
+    Forbidden:
+      description: アクセス権限がない
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            success: false
+            error:
+              code: "FORBIDDEN"
+              message: "Insufficient permissions"
+              timestamp: "2024-01-01T00:00:00.000Z"
+              requestId: "req_123456789"
+
+    InternalServerError:
+      description: サーバー内部エラー
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            success: false
+            error:
+              code: "INTERNAL_SERVER_ERROR"
+              message: "An unexpected error occurred"
+              timestamp: "2024-01-01T00:00:00.000Z"
+              requestId: "req_123456789"
+
+  schemas:
+    # 基本レスポンス型
+    ApiResponse:
+      type: object
+      required:
+        - success
+      properties:
+        success:
+          type: boolean
+          description: リクエストの成功/失敗
+          example: true
+
+    ApiError:
+      type: object
+      required:
+        - success
+        - error
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: object
+          required:
+            - code
+            - message
+            - timestamp
+            - requestId
+          properties:
+            code:
+              type: string
+              description: エラーコード
+              example: "VALIDATION_ERROR"
+            message:
+              type: string
+              description: エラーメッセージ
+              example: "Invalid request data"
+            details:
+              description: エラーの詳細情報
+            timestamp:
+              type: string
+              format: date-time
+              description: エラー発生時刻
+              example: "2024-01-01T00:00:00.000Z"
+            requestId:
+              type: string
+              description: リクエストID
+              example: "req_123456789"
+
+    Pagination:
+      type: object
+      properties:
+        page:
+          type: integer
+          description: 現在のページ番号
+          example: 1
+        limit:
+          type: integer
+          description: 1ページあたりの件数
+          example: 20
+        total:
+          type: integer
+          description: 総件数
+          example: 100
+        totalPages:
+          type: integer
+          description: 総ページ数
+          example: 5
+
+    # グループ関連
+    VisitorGroup:
+      type: object
+      required:
+        - group_id
+        - group_name
+        - member_count
+        - queue_number
+        - status
+        - codehunter_played
+        - bugsweeper_played
+        - classroomfinder_played
+        - datahunting_played
+        - nazotokirush_played
+        - registered_at
+        - updated_at
+      properties:
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        nfc_card_idm:
+          type: string
+          nullable: true
+          description: 紐付けられたNFCカードIDm
+          example: "0123456789ABCDEF"
+        group_name:
+          type: string
+          description: グループ名
+          example: "田中グループ"
+        member_count:
+          type: integer
+          description: メンバー数
+          minimum: 1
+          example: 4
+        queue_number:
+          type: integer
+          description: 待ち番号
+          example: 1001
+        status:
+          $ref: '#/components/schemas/GroupStatus'
+        codehunter_played:
+          type: boolean
+          description: CodeHunterゲームのプレイ状況
+          example: true
+        bugsweeper_played:
+          type: boolean
+          description: BugSweeperゲームのプレイ状況
+          example: false
+        classroomfinder_played:
+          type: boolean
+          description: ClassroomFinderゲームのプレイ状況
+          example: true
+        datahunting_played:
+          type: boolean
+          description: DataHuntingゲームのプレイ状況
+          example: false
+        nazotokirush_played:
+          type: boolean
+          description: NazotokiRushゲームのプレイ状況
+          example: false
+        registered_at:
+          type: string
+          format: date-time
+          description: 登録日時
+          example: "2024-01-01T10:00:00.000Z"
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新日時
+          example: "2024-01-01T10:30:00.000Z"
+
+    GroupStatus:
+      type: string
+      enum:
+        - registered
+        - waiting
+        - called
+        - entered
+        - completed
+        - skipped
+        - canceled
+      description: |
+        グループステータス:
+        - registered: 登録済み（現在は使用されず、登録時に自動的にwaitingに設定される）
+        - waiting: 待機中（登録と同時に待機列に追加される）
+        - called: 呼び出し済み
+        - entered: 入場済み
+        - completed: 完了
+        - skipped: スキップ済み（呼び出したが来場せず、復活可能）
+        - canceled: キャンセル済み
+      example: "waiting"
+
+    GroupGameStatusResponse:
+      type: object
+      required:
+        - group_id
+        - group_name
+        - games_played
+      properties:
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        group_name:
+          type: string
+          description: グループ名
+          example: "田中グループ"
+        games_played:
+          type: object
+          description: 各ゲームのプレイ状況
+          properties:
+            CodeHunter:
+              type: boolean
+              example: true
+            BugSweeper:
+              type: boolean
+              example: false
+            ClassroomFinder:
+              type: boolean
+              example: true
+            DataHunting:
+              type: boolean
+              example: false
+            NazotokiRush:
+              type: boolean
+              example: false
+
+    CreateGroupRequest:
+      type: object
+      required:
+        - group_name
+        - member_count
+      properties:
+        group_name:
+          type: string
+          description: グループ名
+          maxLength: 100
+          example: "田中グループ"
+        member_count:
+          type: integer
+          description: メンバー数
+          minimum: 1
+          example: 4
+
+    UpdateGroupRequest:
+      type: object
+      properties:
+        group_name:
+          type: string
+          description: グループ名
+          maxLength: 100
+          example: "田中グループ（更新）"
+        member_count:
+          type: integer
+          description: メンバー数
+          minimum: 1
+          example: 3
+        status:
+          $ref: '#/components/schemas/GroupStatus'
+
+    AssignCardRequest:
+      type: object
+      required:
+        - nfc_card_idm
+      properties:
+        nfc_card_idm:
+          type: string
+          description: NFCカードIDm
+          maxLength: 50
+          example: "0123456789ABCDEF"
+
+    GroupSummary:
+      type: object
+      properties:
+        group_id:
+          type: string
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        group_name:
+          type: string
+          example: "田中グループ"
+        member_count:
+          type: integer
+          example: 4
+        total_games_played:
+          type: integer
+          example: 5
+        completion_rate:
+          type: number
+          format: float
+          example: 100.0
+        scores:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameScoreSummary'
+        overall_rank:
+          type: integer
+          example: 3
+        checkout_at:
+          type: string
+          format: date-time
+          example: "2024-01-01T15:30:00.000Z"
+
+    GameScoreSummary:
+      type: object
+      properties:
+        game_type:
+          type: string
+          example: "CodeHunter"
+        score:
+          type: integer
+          example: 4
+        rank:
+          type: integer
+          example: 2
+        played_at:
+          type: string
+          format: date-time
+          example: "2024-01-01T12:00:00.000Z"
+
+    # ゲーム関連
+    GameScore:
+      type: object
+      required:
+        - id
+        - group_id
+        - game_type
+        - score
+        - played_at
+        - metadata
+      properties:
+        id:
+          type: string
+          description: スコアID
+          example: "score_123456789"
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        game_type:
+          type: string
+          enum:
+            - CodeHunter
+            - BugSweeper
+            - ClassroomFinder
+            - DataHunting
+            - NazotokiRush
+          description: ゲームタイプ
+          example: "CodeHunter"
+        score:
+          type: integer
+          description: スコア（0-4）
+          minimum: 0
+          maximum: 4
+          example: 3
+        played_at:
+          type: string
+          format: date-time
+          description: プレイ日時
+          example: "2024-01-01T12:00:00.000Z"
+        metadata:
+          type: object
+          description: ゲーム固有のメタデータ
+          additionalProperties: true
+          example:
+            difficulty: "hard"
+            time_taken: 180
+
+    CreateScoreRequest:
+      type: object
+      required:
+        - group_id
+        - score
+      properties:
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        score:
+          type: integer
+          description: スコア（0-4）
+          minimum: 0
+          maximum: 4
+          example: 3
+        metadata:
+          type: object
+          description: ゲーム固有のメタデータ
+          additionalProperties: true
+          example:
+            difficulty: "hard"
+            time_taken: 180
+
+    UpdateScoreRequest:
+      type: object
+      properties:
+        score:
+          type: integer
+          description: スコア（0-4）
+          minimum: 0
+          maximum: 4
+          example: 4
+        metadata:
+          type: object
+          description: ゲーム固有のメタデータ
+          additionalProperties: true
+
+    GameRanking:
+      type: object
+      properties:
+        rank:
+          type: integer
+          description: 順位
+          example: 1
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        group_name:
+          type: string
+          description: グループ名
+          example: "田中グループ"
+        score:
+          type: integer
+          description: スコア
+          example: 4
+        played_at:
+          type: string
+          format: date-time
+          description: プレイ日時
+          example: "2024-01-01T12:00:00.000Z"
+
+    GroupScoreSummary:
+      type: object
+      properties:
+        group_id:
+          type: string
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        group_name:
+          type: string
+          example: "田中グループ"
+        member_count:
+          type: integer
+          example: 4
+        games_played_status:
+          type: object
+          description: 各ゲームのプレイ状況
+          properties:
+            CodeHunter:
+              type: boolean
+              example: true
+            BugSweeper:
+              type: boolean
+              example: true
+            ClassroomFinder:
+              type: boolean
+              example: true
+            DataHunting:
+              type: boolean
+              example: true
+            NazotokiRush:
+              type: boolean
+              example: true
+        scores:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameScore'
+        total_score:
+          type: integer
+          example: 18
+        games_played:
+          type: integer
+          example: 5
+        completion_rate:
+          type: number
+          format: float
+          example: 100.0
+
+    # 待ち行列関連
+    QueueStatus:
+      type: object
+      properties:
+        current_calling_number:
+          type: integer
+          description: 現在呼び出し中の番号
+          example: 1005
+        daily_prefix:
+          type: integer
+          description: 日次prefix
+          example: 10
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新日時
+          example: "2024-01-01T12:00:00.000Z"
+
+    SetPrefixRequest:
+      type: object
+      required:
+        - daily_prefix
+      properties:
+        daily_prefix:
+          type: integer
+          description: 日次prefix（1-99）
+          minimum: 1
+          maximum: 99
+          example: 10
+
+    ManualCallRequest:
+      type: object
+      required:
+        - queue_number
+      properties:
+        queue_number:
+          type: integer
+          description: 呼び出す番号
+          minimum: 1
+          example: 1010
+
+    WaitInfo:
+      type: object
+      properties:
+        your_number:
+          type: integer
+          description: あなたの番号
+          example: 1008
+        current_calling:
+          type: integer
+          description: 現在呼び出し中の番号
+          example: 1005
+        queue_position:
+          type: integer
+          description: 待ち順位
+          example: 3
+        estimated_wait_minutes:
+          type: integer
+          description: 推定待ち時間（分）
+          example: 15
+        group_qr_code:
+          type: string
+          nullable: true
+          description: グループ用QRコード
+          example: "https://example.com/wait/01234567-89ab-cdef-0123-456789abcdef"
+
+    CallingGroupsResponse:
+      type: object
+      required:
+        - current_calling_number
+        - main_called_group
+        - priority_called_groups
+      properties:
+        current_calling_number:
+          type: integer
+          description: 現在の呼び出し番号
+          example: 1007
+        main_called_group:
+          nullable: true
+          description: メインで呼び出されているグループ（current_calling_numberに該当）
+          allOf:
+            - $ref: '#/components/schemas/VisitorGroup'
+        priority_called_groups:
+          type: array
+          description: 復活した優先グループ（番号がcurrent_calling_numberより小さいcalled状態のグループ）
+          items:
+            $ref: '#/components/schemas/VisitorGroup'
+          example:
+            - group_id: "01234567-89ab-cdef-0123-456789abcdef"
+              queue_number: 1005
+              group_name: "佐藤グループ"
+              status: "called"
+            - group_id: "01234567-89ab-cdef-0123-456789abcdef"
+              queue_number: 1006
+              group_name: "鈴木グループ"
+              status: "called"
+
+    # 会場管理関連
+    VenueCapacity:
+      type: object
+      properties:
+        max_capacity:
+          type: integer
+          description: 最大収容人数
+          example: 50
+        current_occupancy:
+          type: integer
+          description: 現在の人数
+          example: 32
+        auto_call_enabled:
+          type: boolean
+          description: 自動呼び出し有効
+          example: true
+        manual_override:
+          type: boolean
+          description: 手動制御中
+          example: false
+        updated_at:
+          type: string
+          format: date-time
+          description: 更新日時
+          example: "2024-01-01T12:00:00.000Z"
+
+    SetCapacityRequest:
+      type: object
+      required:
+        - max_capacity
+      properties:
+        max_capacity:
+          type: integer
+          description: 最大収容人数
+          minimum: 1
+          example: 50
+
+    EnterVenueRequest:
+      type: object
+      required:
+        - group_id
+      properties:
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+
+    ExitVenueRequest:
+      type: object
+      required:
+        - group_id
+      properties:
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+
+    AutoCallRequest:
+      type: object
+      required:
+        - auto_call_enabled
+      properties:
+        auto_call_enabled:
+          type: boolean
+          description: 自動呼び出し有効
+          example: true
+
+    OccupancyStatus:
+      type: object
+      properties:
+        current_occupancy:
+          type: integer
+          description: 現在の人数
+          example: 32
+        max_capacity:
+          type: integer
+          description: 最大収容人数
+          example: 50
+        available_capacity:
+          type: integer
+          description: 利用可能人数
+          example: 18
+        occupancy_percentage:
+          type: number
+          format: float
+          description: 占有率（%）
+          example: 64.0
+
+    ControlStatus:
+      type: object
+      properties:
+        max_capacity:
+          type: integer
+          example: 50
+        current_occupancy:
+          type: integer
+          example: 32
+        auto_call_enabled:
+          type: boolean
+          example: true
+        manual_override:
+          type: boolean
+          example: false
+        current_calling_number:
+          type: integer
+          example: 1005
+        daily_prefix:
+          type: integer
+          example: 10
+
+    # 行動記録関連
+    GroupAction:
+      type: object
+      properties:
+        id:
+          type: string
+          description: アクションID
+          example: "action_123456789"
+        group_id:
+          type: string
+          description: グループID
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        action_type:
+          type: string
+          enum:
+            - game_start
+            - game_complete
+            - check_in
+            - check_out
+            - card_return
+          description: アクションタイプ
+          example: "game_start"
+        timestamp:
+          type: string
+          format: date-time
+          description: 実行日時
+          example: "2024-01-01T12:00:00.000Z"
+        details:
+          type: object
+          description: アクション詳細
+          additionalProperties: true
+          example:
+            game_type: "CodeHunter"
+            location: "ブース1"
+
+    CreateActionRequest:
+      type: object
+      required:
+        - action_type
+      properties:
+        action_type:
+          type: string
+          enum:
+            - game_start
+            - game_complete
+            - check_in
+            - check_out
+            - card_return
+          description: アクションタイプ
+          example: "game_start"
+        details:
+          type: object
+          description: アクション詳細
+          additionalProperties: true
+          example:
+            game_type: "CodeHunter"
+            location: "ブース1"
+
+    GroupProgress:
+      type: object
+      properties:
+        group_id:
+          type: string
+          example: "01234567-89ab-cdef-0123-456789abcdef"
+        group_name:
+          type: string
+          example: "田中グループ"
+        member_count:
+          type: integer
+          example: 4
+        status:
+          type: string
+          example: "entered"
+        total_games:
+          type: integer
+          example: 5
+        completed_games:
+          type: integer
+          example: 3
+        completion_rate:
+          type: number
+          format: float
+          example: 60.0
+        games_played_status:
+          type: object
+          description: 各ゲームのプレイ状況
+          properties:
+            CodeHunter:
+              type: boolean
+              example: true
+            BugSweeper:
+              type: boolean
+              example: false
+            ClassroomFinder:
+              type: boolean
+              example: true
+            DataHunting:
+              type: boolean
+              example: false
+            NazotokiRush:
+              type: boolean
+              example: false
+        scores:
+          type: array
+          items:
+            type: object
+            properties:
+              game_type:
+                type: string
+                example: "CodeHunter"
+              score:
+                type: integer
+                example: 3
+              played_at:
+                type: string
+                format: date-time
+                example: "2024-01-01T12:00:00.000Z"
+        actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupAction'
+        last_activity:
+          type: string
+          format: date-time
+          example: "2024-01-01T13:30:00.000Z"
+
+    # 分析関連
+    RealtimeAnalytics:
+      type: object
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+          example: "2024-01-01T12:00:00.000Z"
+        active_groups:
+          type: integer
+          description: アクティブなグループ数
+          example: 25
+        total_groups:
+          type: integer
+          description: 総グループ数
+          example: 150
+        games_in_progress:
+          type: integer
+          description: 進行中のゲーム数
+          example: 8
+        games_completed:
+          type: integer
+          description: 完了したゲーム数
+          example: 342
+        venue_occupancy:
+          type: object
+          properties:
+            current:
+              type: integer
+              example: 32
+            max:
+              type: integer
+              example: 50
+            percentage:
+              type: number
+              format: float
+              example: 64.0
+        game_statistics:
+          type: array
+          items:
+            $ref: '#/components/schemas/GameStatistics'
+        recent_actions:
+          type: array
+          items:
+            $ref: '#/components/schemas/GroupAction'
+
+    GameStatistics:
+      type: object
+      properties:
+        game_type:
+          type: string
+          example: "CodeHunter"
+        total_plays:
+          type: integer
+          example: 75
+        average_score:
+          type: number
+          format: float
+          example: 2.8
+        completion_rate:
+          type: number
+          format: float
+          example: 95.5
+        current_players:
+          type: integer
+          example: 3
+
+    # ヘルスチェック関連
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [healthy, unhealthy]
+          example: "healthy"
+        timestamp:
+          type: string
+          format: date-time
+          example: "2024-01-01T12:00:00.000Z"
+        version:
+          type: string
+          example: "1.0.0"
+        environment:
+          type: string
+          example: "production"
+        uptime:
+          type: integer
+          nullable: true
+          description: アップタイム（秒）
+          example: 86400
+        response_time_ms:
+          type: integer
+          description: レスポンス時間（ミリ秒）
+          example: 45
+        services:
+          type: object
+          properties:
+            database:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [healthy, unhealthy]
+                  example: "healthy"
+                latency_ms:
+                  type: integer
+                  example: 12
+                version:
+                  type: string
+                  nullable: true
+                  example: "PostgreSQL 15.0"
+                error:
+                  type: string
+                  nullable: true
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [healthy, unhealthy]
+                  example: "healthy"
+                missing_tables:
+                  type: array
+                  items:
+                    type: string
+                errors:
+                  type: array
+                  items:
+                    type: string
+            api:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [healthy, unhealthy]
+                  example: "healthy"
+                response_time_ms:
+                  type: integer
+                  example: 45
+        requestId:
+          type: string
+          example: "req_123456789"
+
+    GameSystemsHealth:
+      type: object
+      properties:
+        overall_status:
+          type: string
+          enum: [healthy, unhealthy]
+          example: "healthy"
+        timestamp:
+          type: string
+          format: date-time
+          example: "2024-01-01T12:00:00.000Z"
+        response_time_ms:
+          type: integer
+          example: 78
+        database:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [healthy, unhealthy]
+              example: "healthy"
+            latency_ms:
+              type: integer
+              example: 15
+            error:
+              type: string
+              nullable: true
+        games:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              status:
+                type: string
+                enum: [healthy, unhealthy]
+                example: "healthy"
+              recent_activity:
+                type: boolean
+                example: true
+              last_activity:
+                type: string
+                format: date-time
+                nullable: true
+                example: "2024-01-01T11:45:00.000Z"
+              endpoint:
+                type: string
+                example: "game-client-CodeHunter-01"
+              last_check:
+                type: string
+                format: date-time
+                example: "2024-01-01T12:00:00.000Z"
+              error:
+                type: string
+                nullable: true
+        requestId:
+          type: string
+          example: "req_123456789"
+
+tags:
+  - name: API Info
+    description: API基本情報
+  - name: Health
+    description: ヘルスチェック・監視
+  - name: Groups
+    description: 来場者グループ管理
+  - name: Games
+    description: ゲーム・スコア管理
+  - name: Queue
+    description: 待ち行列管理
+  - name: Venue
+    description: 会場管理
+  - name: Analytics
+    description: 分析・統計
+  - name: Admin
+    description: 管理者機能
