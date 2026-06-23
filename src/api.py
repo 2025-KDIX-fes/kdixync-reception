@@ -79,3 +79,13 @@ class KdiXyncApiClient:
         res.raise_for_status()
         data = res.json()
         return TypeAdapter(ApiResponse).validate_python(data)
+
+    def call_next(self) -> SingleGroupResponse:
+        res = self._client.put("queue/call-next")
+        res.raise_for_status()
+        data = res.json()
+        return TypeAdapter(SingleGroupResponse).validate_python(data)
+        if res.status_code == 400:
+            error_data = res.json()
+            print(f"Error code: {error_data.get('error', {}).get('code')}")
+            print(f"Error message: {error_data.get('error', {}).get('message')}")

@@ -254,7 +254,9 @@ class MainWindow(QMainWindow):
         self.btn_assign = QPushButton("NFCカードの紐付け")
         self.btn_skip = QPushButton("スキップ")
         self.btn_restore = QPushButton("復活")
+        self.btn_call_next = QPushButton("次のグループ呼び出し")
         actions_bar.addStretch(1)
+        actions_bar.addWidget(self.btn_call_next)
         actions_bar.addWidget(self.btn_assign)
         actions_bar.addWidget(self.btn_skip)
         actions_bar.addWidget(self.btn_restore)
@@ -285,6 +287,7 @@ class MainWindow(QMainWindow):
         self.btn_assign.clicked.connect(self._confirm_assign)
         self.btn_skip.clicked.connect(self._confirm_skip)
         self.btn_restore.clicked.connect(self._confirm_restore)
+        self.btn_call_next.clicked.connect(self._confirm_call_next)
         self.reload_btn.clicked.connect(self._reload_current)
         self.search_box.returnPressed.connect(self._reload_current)
         self.btn_prev.clicked.connect(self._prev_page)
@@ -413,26 +416,30 @@ class MainWindow(QMainWindow):
             self.btn_assign.setEnabled(False)
             self.btn_skip.setEnabled(False)
             self.btn_restore.setEnabled(False)
+            self.btn_call_next.setEnabled(self.current_location == "lobby")
             return
-        
+
         status = str(row.get("status", ""))
-        
+
         # 場所に応じたボタン活性制御
         if self.current_location == "lobby":
-            # ロビー: スキップと復活のみ
+            # ロビー: スキップ、復活、次のグループ呼び出し
             self.btn_assign.setEnabled(False)
             self.btn_skip.setEnabled(status == "called")
             self.btn_restore.setEnabled(status == "skipped")
+            self.btn_call_next.setEnabled(True)
         elif self.current_location == "E101":
             # E101 入り口: NFCカードの紐付けのみ
             self.btn_assign.setEnabled(True)
             self.btn_skip.setEnabled(False)
             self.btn_restore.setEnabled(False)
+            self.btn_call_next.setEnabled(False)
         else:
             # デフォルト（全機能）
             self.btn_assign.setEnabled(True)
             self.btn_skip.setEnabled(status == "called")
             self.btn_restore.setEnabled(status == "skipped")
+            self.btn_call_next.setEnabled(False)
 
     def _current_selected_group(self) -> Optional[dict[str, Any]]:
         idx = self._selected_row_index()
@@ -696,6 +703,25 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "エラー", f"復活に失敗しました:\n{e}")
 
+    def _confirm_call_next(self):
+        if not self._confirm("確認", "次のグループを呼び出しますか？"):
+            return
+        try:
+            result = self.api.call_next()
+            print(f"[call_next] API Response: {result}")
+            print(f"[call_next] Data: {result.data}")
+            group_name = result.data.group_name if result.data else "不明"
+            queue_number = result.data.queue_number if result.data else "不明"
+            print(f"[call_next] Group Name: {group_name}, Queue Number: {queue_number}")
+            QMessageBox.information(
+                self,
+                "呼び出し完了",
+                f"次のグループを呼び出しました。\n\nグループ名: {group_name}\n呼び出し番号: {queue_number}"
+            )
+            self._reload_current()
+        except Exception as e:
+            print(f"[call_next] Error: {e}")
+            QMessageBox.critical(self, "エラー", f"呼び出しに失敗しました:\n{e}")
 
     def closeEvent(self, event):
         """ウィンドウを閉じる時のクリーンアップ"""
